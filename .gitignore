@@ -1,0 +1,5 @@
+/target
+
+/voices/*.bpk
+/voices/*.json
+/samples/*.wav
