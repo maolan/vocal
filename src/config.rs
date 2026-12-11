@@ -1,12 +1,17 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-use crate::runtime::BackendChoice;
+use crate::{download::DEFAULT_RVC_V2_FILENAME, runtime::BackendChoice};
+
+fn default_burnpack_path() -> Option<PathBuf> {
+    Some(DEFAULT_RVC_V2_FILENAME.into())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RvcConfig {
     #[serde(default)]
     pub backend: BackendChoice,
+    #[serde(default = "default_burnpack_path")]
     pub burnpack_path: Option<PathBuf>,
     #[serde(default)]
     pub hubert_path: Option<PathBuf>,
@@ -28,7 +33,7 @@ impl Default for RvcConfig {
     fn default() -> Self {
         Self {
             backend: BackendChoice::default(),
-            burnpack_path: None,
+            burnpack_path: default_burnpack_path(),
             hubert_path: None,
             rmvpe_path: None,
             speaker_id: 0,

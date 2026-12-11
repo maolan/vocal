@@ -4,7 +4,13 @@ Native RVC voice conversion in Rust with Burn.
 
 ## Convert speech
 
-Run from this crate with the two [trained VCTK voices](voices/README.md) installed.
+Run native inference with the default F0-conditioned 40 kHz generator:
+
+```sh
+cargo run -- infer --input-wav speech.wav --output-wav converted.wav
+```
+
+The default is a pretrained generator base rather than a finished target voice. With the two [trained VCTK voices](voices/README.md) installed, use the target-speaker presets instead:
 
 ```sh
 cargo run -- infer --direction male-to-female --input-wav speech.wav --output-wav feminine.wav
@@ -13,7 +19,19 @@ cargo run -- infer --direction female-to-male --input-wav speech.wav --output-wa
 
 The presets select target speakers p231 and p226 and transpose the source pitch by +7 and −7 semitones respectively. Override with `--pitch-shift-semitones`, including zero. Use `--burnpack` to select another converted voice with its adjacent JSON manifest and `--speaker-id` for a multispeaker checkpoint. Set `RVC_VOICE_DIR` to move the preset voices.
 
-Native inference extracts HuBERT features from 16 kHz audio, estimates pitch with RMVPE for F0 generators, runs the speaker-conditioned inverse flow and synthesizes the waveform at the generator sample rate. Non-F0 models apply any requested pitch shift after synthesis. The pipeline resamples the result to the requested output rate. Model locations default to `~/repos/HuBERT-burn/hubert_v2.bpk` and `~/repos/RMVPE-burn/rmvpe.bpk`. Override them with `--hubert` and `--rmvpe` or `HUBERT_BPK` and `RMVPE_BPK`. Select `--backend cpu` for Flex execution.
+Native inference extracts HuBERT features from 16 kHz audio, estimates pitch with RMVPE for F0 generators, runs the speaker-conditioned inverse flow and synthesizes the waveform at the generator sample rate. Non-F0 models apply any requested pitch shift after synthesis. The pipeline resamples the result to the requested output rate. Select `--backend cpu` for Flex execution.
+
+### Model downloads
+
+Model resolution follows Maolan Generate's Hugging Face workflow. Without local overrides, inference downloads the required files into the standard Hugging Face cache with progress output and reuses cached snapshots on later runs:
+
+- HuBERT: [`maolandaw/HuBERT`](https://huggingface.co/maolandaw/HuBERT)
+- RMVPE: [`maolandaw/RMVPE`](https://huggingface.co/maolandaw/RMVPE), downloaded only for F0-conditioned generators
+- RVC v2 generators: [`maolandaw/RVC-v2`](https://huggingface.co/maolandaw/RVC-v2)
+
+`f0G40k.bpk` is the default, so inference selects and downloads it with its adjacent JSON manifest when `--burnpack` is omitted. Use `--burnpack` only to select a different generator or a local checkpoint. The available Hub names are `G32k.bpk`, `G40k.bpk`, `G48k.bpk`, `f0G32k.bpk`, `f0G40k.bpk`, and `f0G48k.bpk`. These are pretrained generator bases, not finished target-speaker voices.
+
+An existing `--burnpack` path is used locally. A missing custom path is an error rather than a Hub lookup. Override the companion models with `--hubert` and `--rmvpe` or `HUBERT_BPK` and `RMVPE_BPK`; explicit paths must exist. `HF_HUB_CACHE`, `HUGGINGFACE_HUB_CACHE`, and `HF_HOME` control the download cache location. The first run needs network access; subsequent runs reuse the cached files through `hf-hub`.
 
 ## Library use
 
@@ -25,7 +43,6 @@ use maolan_vocal::{BackendChoice, RvcConfig, RvcPipeline};
 
 let mut config = RvcConfig::default();
 config.backend = BackendChoice::Vulkan;
-config.burnpack_path = Some("rvc_model.bpk".into());
 
 let pipeline = RvcPipeline::new(config)?;
 let converted = pipeline.infer(&input_samples, input_sample_rate)?;
@@ -113,6 +130,8 @@ cargo run --release -- convert-rvc \
 - `src/lib.rs`: public library API
 - `src/main.rs`: CLI (`infer`, `new-config`)
 - `src/config.rs`: RVC config schema
+- `src/download.rs`: Hugging Face model resolution and cached downloads
+- `src/download_progress.rs`: download progress display
 - `src/audio.rs`: WAV I/O
 - `src/runtime.rs`: backend selection and tensor-based audio/model processing
 - `src/retrieval.rs`: retrieval index storage
@@ -120,4 +139,4 @@ cargo run --release -- convert-rvc \
 
 ## Compatibility
 
-Manifest-backed standard RVC checkpoints use native inference. Legacy BurnPacks without a manifest and configurations without a model retain the earlier audio effects path. Native conversion currently runs without a FAISS retrieval index.
+Manifest-backed standard RVC checkpoints use native inference. Legacy BurnPacks without a manifest retain the earlier audio effects path. Explicitly setting `burnpack_path` to `None` in Rust or `null` in JSON also selects that path instead of the default native generator. Native conversion currently runs without a FAISS retrieval index.

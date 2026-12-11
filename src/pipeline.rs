@@ -2,6 +2,7 @@ use anyhow::Result;
 
 use crate::burn_rvc::BurnRvcModel;
 use crate::config::RvcConfig;
+use crate::download::{ensure_hubert_model, ensure_rmvpe_model, ensure_rvc_v2_model};
 use crate::retrieval::FeatureIndex;
 use crate::runtime::{Compute, StyleFrame};
 
@@ -14,8 +15,11 @@ pub struct RvcPipeline {
 }
 
 impl RvcPipeline {
-    pub fn new(cfg: RvcConfig) -> Result<Self> {
+    pub fn new(mut cfg: RvcConfig) -> Result<Self> {
         let compute = Compute::new(cfg.backend)?;
+        if let Some(path) = cfg.burnpack_path.as_deref() {
+            cfg.burnpack_path = Some(ensure_rvc_v2_model(path)?);
+        }
         let native = if cfg.hubert_path.is_some()
             || cfg.rmvpe_path.is_some()
             || cfg
@@ -316,14 +320,9 @@ struct NativePipeline {
 impl NativePipeline {
     fn load(cfg: &RvcConfig, device: &burn::tensor::Device) -> Result<Self> {
         use anyhow::Context;
-        let companion = |path: &Option<std::path::PathBuf>, env: &str, relative: &str| {
+        let companion = |path: &Option<std::path::PathBuf>, env: &str| {
             path.clone()
                 .or_else(|| std::env::var_os(env).map(Into::into))
-                .or_else(|| {
-                    std::env::var_os("HOME")
-                        .map(|h| std::path::PathBuf::from(h).join("repos").join(relative))
-                })
-                .with_context(|| format!("set {env} to the BurnPack path"))
         };
         let generator = crate::native::Generator::load(
             cfg.burnpack_path
@@ -332,12 +331,12 @@ impl NativePipeline {
             device.clone(),
         )?;
         let hubert = crate::hubert::HubertEncoder::load(
-            companion(&cfg.hubert_path, "HUBERT_BPK", "HuBERT-burn/hubert_v2.bpk")?,
+            ensure_hubert_model(companion(&cfg.hubert_path, "HUBERT_BPK").as_deref())?,
             device.clone(),
         )?;
         let pitch = if generator.uses_pitch() {
             Some(crate::rmvpe::Rmvpe::load(
-                &companion(&cfg.rmvpe_path, "RMVPE_BPK", "RMVPE-burn/rmvpe.bpk")?,
+                &ensure_rmvpe_model(companion(&cfg.rmvpe_path, "RMVPE_BPK").as_deref())?,
                 device.clone(),
             )?)
         } else {

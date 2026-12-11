@@ -1,6 +1,8 @@
 pub mod audio;
 pub mod burn_rvc;
 pub mod config;
+pub mod download;
+pub mod download_progress;
 pub mod hubert;
 pub mod pipeline;
 pub mod runtime;

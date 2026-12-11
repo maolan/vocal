@@ -2,7 +2,9 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
-use maolan_vocal::{BackendChoice, RvcConfig, RvcPipeline, audio, burn_rvc};
+use maolan_vocal::{
+    BackendChoice, RvcConfig, RvcPipeline, audio, burn_rvc, download::ensure_rvc_v2_model,
+};
 
 #[derive(Parser, Debug)]
 #[command(name = "vocal", about = "Rust RVC-style voice conversion pipeline")]
@@ -28,11 +30,13 @@ enum Commands {
         backend: Option<BackendChoice>,
         #[arg(long)]
         input_wav: PathBuf,
+        /// Local HuBERT BurnPack; downloads maolandaw/HuBERT when omitted.
         #[arg(long)]
         hubert: Option<PathBuf>,
         /// Select a VCTK target voice and a starting pitch shift.
         #[arg(long, value_enum)]
         direction: Option<Direction>,
+        /// Local RMVPE BurnPack; downloads maolandaw/RMVPE when required and omitted.
         #[arg(long)]
         rmvpe: Option<PathBuf>,
         #[arg(long)]
@@ -41,6 +45,7 @@ enum Commands {
         output_wav: PathBuf,
         #[arg(long)]
         config: Option<PathBuf>,
+        /// Local BurnPack or RVC-v2 filename (default: f0G40k.bpk).
         #[arg(long)]
         burnpack: Option<PathBuf>,
         #[arg(long, allow_hyphen_values = true)]
@@ -103,14 +108,14 @@ fn main() -> Result<()> {
             println!("wrote {}", output.display());
         }
         Commands::InspectBurnpack { model } => {
-            let model = burn_rvc::BurnRvcModel::from_burnpack(&model)?;
+            let model = burn_rvc::BurnRvcModel::from_burnpack(ensure_rvc_v2_model(&model)?)?;
             println!("{}", model.summary());
             if let Some(name) = model.first_tensor_name() {
                 println!("first_tensor={name}");
             }
         }
         Commands::DumpBurnpack { model, limit } => {
-            let model = burn_rvc::BurnRvcModel::from_burnpack(&model)?;
+            let model = burn_rvc::BurnRvcModel::from_burnpack(ensure_rvc_v2_model(&model)?)?;
             for line in model.dump_tensors(limit) {
                 println!("{line}");
             }
@@ -191,7 +196,7 @@ fn main() -> Result<()> {
                 let dir = std::env::var_os("RVC_VOICE_DIR")
                     .map(PathBuf::from)
                     .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("voices"));
-                cfg.burnpack_path.get_or_insert_with(|| dir.join(model));
+                cfg.burnpack_path = Some(dir.join(model));
                 cfg.pitch_shift_semitones = shift;
             }
             if let Some(shift) = pitch_shift_semitones {
