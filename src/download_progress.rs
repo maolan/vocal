@@ -1,6 +1,43 @@
+use crate::ipc::{VocalProgress, write_ipc_message};
 use huggingface_hub::progress::{DownloadEvent, ProgressEvent, ProgressHandler};
 use std::io::{self, Write};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
+
+static IPC_OUTPUT_BUFFER: OnceLock<Arc<Mutex<Vec<u8>>>> = OnceLock::new();
+
+#[derive(Clone)]
+pub struct IpcStdout {
+    buffer: Arc<Mutex<Vec<u8>>>,
+}
+
+pub fn ipc_stdout() -> IpcStdout {
+    IpcStdout {
+        buffer: Arc::clone(IPC_OUTPUT_BUFFER.get_or_init(|| Arc::new(Mutex::new(Vec::new())))),
+    }
+}
+
+impl Write for IpcStdout {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let mut buffer = self
+            .buffer
+            .lock()
+            .map_err(|_| io::Error::other("IPC stdout buffer lock is poisoned"))?;
+        buffer.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let mut buffer = self
+            .buffer
+            .lock()
+            .map_err(|_| io::Error::other("IPC stdout buffer lock is poisoned"))?;
+        let mut stdout = io::stdout().lock();
+        stdout.write_all(&buffer)?;
+        stdout.flush()?;
+        buffer.clear();
+        Ok(())
+    }
+}
 
 #[derive(Default)]
 struct DisplayState {
@@ -9,14 +46,26 @@ struct DisplayState {
     last_line: String,
 }
 
+enum ProgressOutput {
+    Terminal,
+    Ipc(IpcStdout),
+}
+
 pub struct CliDownloadProgress {
     filename: String,
+    output: ProgressOutput,
     state: Mutex<DisplayState>,
 }
 
 pub fn download_progress(filename: &str) -> CliDownloadProgress {
+    let output = if std::env::var_os(crate::ipc::IPC_MODE_ENV).is_some() {
+        ProgressOutput::Ipc(ipc_stdout())
+    } else {
+        ProgressOutput::Terminal
+    };
     CliDownloadProgress {
         filename: filename.to_string(),
+        output,
         state: Mutex::new(DisplayState::default()),
     }
 }
@@ -28,14 +77,33 @@ impl CliDownloadProgress {
         };
         state.completed = completed.max(state.completed);
         state.total = total.max(state.total);
-        let line = progress_line(&self.filename, state.completed, state.total, finished);
-        if line == state.last_line {
-            return;
+        match &self.output {
+            ProgressOutput::Terminal => {
+                let line = progress_line(&self.filename, state.completed, state.total, finished);
+                if line == state.last_line {
+                    return;
+                }
+                state.last_line.clone_from(&line);
+                let terminator = if finished { "\n" } else { "" };
+                eprint!("\r\x1b[2K{line}{terminator}");
+                let _ = io::stderr().flush();
+            }
+            ProgressOutput::Ipc(stdout) => {
+                let progress = if state.total == 0 {
+                    f32::from(finished)
+                } else {
+                    (state.completed as f64 / state.total as f64).clamp(0.0, 1.0) as f32
+                };
+                let message = VocalProgress {
+                    phase: "download".to_string(),
+                    progress,
+                    operation: format!("Downloading {}", self.filename),
+                };
+                let mut stdout = stdout.clone();
+                let _ = write_ipc_message(&mut stdout, &message);
+                let _ = stdout.flush();
+            }
         }
-        state.last_line.clone_from(&line);
-        let terminator = if finished { "\n" } else { "" };
-        eprint!("\r\x1b[2K{line}{terminator}");
-        let _ = io::stderr().flush();
     }
 }
 

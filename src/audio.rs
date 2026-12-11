@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use std::io;
 use std::path::Path;
 use symphonia::core::audio::SampleBuffer;
@@ -13,9 +13,12 @@ use oxideav_core::{
     CodecId, CodecParameters, MediaType, Packet, RuntimeContext, SampleFormat, StreamInfo, TimeBase,
 };
 
+pub fn read_wav_interleaved(path: &Path) -> Result<(Vec<f32>, usize, u32)> {
+    decode_wav_f32(path).with_context(|| format!("failed reading {}", path.display()))
+}
+
 pub fn read_wav_mono(path: &Path) -> Result<(Vec<f32>, u32)> {
-    let (samples, channels, sample_rate) =
-        decode_wav_f32(path).with_context(|| format!("failed reading {}", path.display()))?;
+    let (samples, channels, sample_rate) = read_wav_interleaved(path)?;
     if channels != 1 {
         bail!("{} must be mono (has {channels} channels)", path.display());
     }
@@ -23,12 +26,22 @@ pub fn read_wav_mono(path: &Path) -> Result<(Vec<f32>, u32)> {
 }
 
 pub fn write_wav_mono(path: &Path, x: &[f32], sr: u32) -> Result<()> {
+    write_wav_interleaved(path, x, 1, sr)
+}
+
+pub fn write_wav_interleaved(path: &Path, x: &[f32], channels: usize, sr: u32) -> Result<()> {
+    ensure!(channels > 0, "audio must have at least one channel");
+    ensure!(
+        x.len().is_multiple_of(channels),
+        "interleaved audio length is not a whole number of frames"
+    );
+    ensure!(sr > 0, "audio sample rate must be greater than zero");
     let bytes = pack_interleaved_samples_s16(x);
 
     let mut ctx = RuntimeContext::new();
     oxideav_basic::register(&mut ctx);
 
-    let stream = audio_stream_info("pcm_s16le", 1, sr, SampleFormat::S16);
+    let stream = audio_stream_info("pcm_s16le", channels, sr, SampleFormat::S16);
     let file = std::fs::File::create(path)
         .with_context(|| format!("failed creating {}", path.display()))?;
     let output: Box<dyn oxideav_core::WriteSeek> = Box::new(file);

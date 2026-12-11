@@ -53,8 +53,10 @@ The `audio` module provides WAV helpers, while `burn_rvc` exposes model
 inspection and PyTorch conversion tools. Inference is synchronous; GUI callers
 should run it on a worker thread.
 
-Maolan depends on this library and re-exports `RvcPipeline`, `RvcConfig` as
-`VocalConfig`, and `BackendChoice` as `VocalBackendChoice`.
+Maolan launches a sibling `maolan-vocal` worker for audio-clip conversion. The
+worker uses this library in a separate OS process, with length-prefixed JSON IPC
+for requests, model-download progress, errors, and completion. The DAW itself
+does not initialize the RVC pipeline or its GPU backend.
 
 ## Compute backends
 
