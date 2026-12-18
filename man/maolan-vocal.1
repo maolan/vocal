@@ -1,0 +1,255 @@
+.TH MAOLAN-VOCAL 1 "2026-12-18" "maolan-vocal" "User Commands"
+.SH NAME
+maolan-vocal \- convert voices and inspect or convert RVC models
+.SH SYNOPSIS
+.B maolan-vocal
+.B infer
+.BI \-\-input-wav " path"
+.BI \-\-output-wav " path"
+.RI [ options ]
+.br
+.B maolan-vocal
+.B new-config
+.BI \-\-output " path"
+.br
+.B maolan-vocal
+.B inspect-burnpack
+.BI \-\-model " path"
+.br
+.B maolan-vocal
+.B dump-burnpack
+.BI \-\-model " path"
+.RI [ \-\-limit " integer" ]
+.br
+.B maolan-vocal
+.B convert-pth
+.BI \-\-input " path"
+.BI \-\-output " path"
+.RI [ options ]
+.br
+.B maolan-vocal
+.B convert-rvc
+.BI \-\-input " path"
+.BI \-\-output " path"
+.RI [ options ]
+.SH DESCRIPTION
+.B maolan-vocal
+provides native RVC-style voice conversion using Burn.
+Inference reads mono WAV audio, extracts HuBERT features, estimates pitch with
+RMVPE for F0-conditioned generators, and writes the converted waveform as WAV.
+The default generator is
+.BR f0G40k.bpk .
+Required model files are downloaded from Hugging Face on first use and reused
+from the local cache on later runs.
+.PP
+The default backend is Metal on macOS and Vulkan on other platforms.
+Use the CPU backend for explicit execution through Burn's Flex backend.
+.SH COMMANDS
+.TP
+.B infer
+Convert an input WAV file with an RVC model.
+.TP
+.B new-config
+Write the default inference configuration as formatted JSON.
+.TP
+.B inspect-burnpack
+Print a summary and the first tensor name of a BurnPack model.
+.TP
+.B dump-burnpack
+Print tensor information from a BurnPack model.
+.TP
+.B convert-pth
+Convert a PyTorch checkpoint to BurnPack format.
+.TP
+.B convert-rvc
+Convert an RVC checkpoint to BurnPack format and write an adjacent JSON
+manifest.
+.SH INFER OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Print command-line help and exit.
+.TP
+.BI \-\-backend " cpu|vulkan|metal"
+Select the compute backend.
+Metal is available on macOS.
+.TP
+.BI \-\-input-wav " path"
+Read source speech from this WAV file.
+This option is required.
+.TP
+.BI \-\-output-wav " path"
+Write converted speech to this WAV file.
+This option is required.
+.TP
+.BI \-\-hubert " path"
+Load a local HuBERT BurnPack instead of downloading
+.BR maolandaw/HuBERT .
+.TP
+.BI \-\-rmvpe " path"
+Load a local RMVPE BurnPack instead of downloading
+.BR maolandaw/RMVPE .
+RMVPE is required for F0-conditioned generators.
+.TP
+.BI \-\-direction " male-to-female|female-to-male"
+Select a trained VCTK target voice and starting pitch shift.
+The male-to-female preset uses p231 and +7 semitones; female-to-male uses p226
+and \-7 semitones.
+Preset voices are read from the
+.B voices
+directory unless
+.B RVC_VOICE_DIR
+is set.
+.TP
+.BI \-\-speaker-id " integer"
+Select the speaker in a multispeaker checkpoint.
+The default is 0.
+.TP
+.BI \-\-config " path"
+Load inference settings from a JSON configuration file.
+Explicit command-line options override values from the file.
+.TP
+.BI \-\-burnpack " path"
+Select a local BurnPack model or an RVC-v2 model filename.
+The default is
+.BR f0G40k.bpk .
+A missing custom path is an error.
+.TP
+.BI \-\-pitch-shift-semitones " integer"
+Transpose pitch by the specified number of semitones.
+Negative values are accepted.
+This overrides the pitch shift selected by
+.BR \-\-direction .
+.TP
+.BI \-\-index-mix " float"
+Set the retrieval index mix in the range 0 through 1.
+The default is 0.
+.TP
+.BI \-\-rms-mix-rate " float"
+Set the RMS mix rate in the range 0 through 1.
+The default is 0.
+.TP
+.BI \-\-target-sr " integer"
+Set the output sample rate in Hz.
+The default is 48000.
+.TP
+.B \-\-force-female-extreme
+Enable the extreme female-voice processing mode.
+.SH NEW-CONFIG OPTIONS
+.TP
+.BI \-\-output " path"
+Write the default JSON configuration to this path.
+This option is required.
+.SH INSPECT-BURNPACK OPTIONS
+.TP
+.BI \-\-model " path"
+Inspect this BurnPack model.
+This option is required.
+.SH DUMP-BURNPACK OPTIONS
+.TP
+.BI \-\-model " path"
+Read tensors from this BurnPack model.
+This option is required.
+.TP
+.BI \-\-limit " integer"
+Limit the number of tensor entries printed.
+The default is 200.
+.SH CONVERT-PTH OPTIONS
+.TP
+.BI \-\-input " path"
+Read a PyTorch checkpoint from this path.
+This option is required.
+.TP
+.BI \-\-output " path"
+Write the converted BurnPack to this path.
+This option is required.
+.TP
+.BI \-\-top-level-key " name"
+Read tensors from this top-level checkpoint key.
+.TP
+.B \-\-f32
+Convert tensors to 32-bit floating point.
+.SH CONVERT-RVC OPTIONS
+.TP
+.BI \-\-input " path"
+Read an RVC PyTorch checkpoint from this path.
+This option is required.
+.TP
+.BI \-\-output " path"
+Write the converted BurnPack to this path and its manifest to the same path
+with a
+.B .json
+extension.
+This option is required.
+.TP
+.BI \-\-config " path"
+Read architecture settings from an upstream JSON configuration file.
+This is required for official pretrained checkpoints that do not embed their
+architecture metadata.
+.TP
+.BI \-\-version " string"
+Set the RVC model version, for example
+.BR v2 .
+.TP
+.BI \-\-f0 " true|false"
+Specify whether the generator is F0-conditioned.
+.SH EXAMPLES
+Convert speech with the default model:
+.PP
+.nf
+.RS
+maolan-vocal infer --input-wav speech.wav --output-wav converted.wav
+.RE
+.fi
+.PP
+Convert speech with a trained target-voice preset:
+.PP
+.nf
+.RS
+maolan-vocal infer --direction male-to-female \\
+  --input-wav speech.wav --output-wav feminine.wav
+.RE
+.fi
+.PP
+Create and customize a default configuration:
+.PP
+.nf
+.RS
+maolan-vocal new-config --output config.json
+maolan-vocal infer --config config.json --backend cpu \\
+  --input-wav input.wav --output-wav output.wav
+.RE
+.fi
+.PP
+Convert an official pretrained RVC checkpoint:
+.PP
+.nf
+.RS
+maolan-vocal convert-rvc --input f0G40k.pth --output f0G40k.bpk \\
+  --config 40k.json --version v2 --f0 true
+.RE
+.fi
+.SH ENVIRONMENT
+.TP
+.B RVC_VOICE_DIR
+Set the directory containing the p231 and p226 preset voices.
+.TP
+.B HUBERT_BPK
+Override the HuBERT model path.
+.TP
+.B RMVPE_BPK
+Override the RMVPE model path.
+.TP
+.BR HF_HUB_CACHE ", " HUGGINGFACE_HUB_CACHE ", " HF_HOME
+Control the Hugging Face download cache location.
+.SH NOTES
+The first inference run needs network access unless all required models are
+available locally.
+Vulkan inference requires a working Vulkan driver.
+Native conversion currently runs without a FAISS retrieval index.
+.SH SEE ALSO
+.PP
+Project documentation:
+.UR https://doc.maolan.rs
+.UE
+.SH AUTHORS
+Maolan Team <studio@maolan.rs>
