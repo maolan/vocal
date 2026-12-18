@@ -10,6 +10,35 @@ license = "BSD-2-Clause"
 keywords = ["ai", "vocal"]
 categories = ["multimedia::audio"]
 
+[package.metadata.deb]
+name = "maolan-vocal"
+maintainer = "Maolan Team <studio@maolan.rs>"
+section = "sound"
+priority = "optional"
+copyright = "2026, Maolan Team <studio@maolan.rs>"
+depends = "libvulkan1"
+assets = [
+  ["target/release/maolan-vocal", "usr/bin/", "755"],
+  ["README.md", "usr/share/doc/maolan-vocal/", "644"],
+  ["LICENSE", "usr/share/doc/maolan-vocal/", "644"],
+  ["man/maolan-vocal.1", "usr/share/man/man1/", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "maolan-vocal"
+summary = "Maolan RVC Voice Conversion CLI"
+license = "BSD-2-Clause"
+url = "https://github.com/maolan/vocal"
+assets = [
+  { source = "target/release/maolan-vocal", dest = "/usr/bin/maolan-vocal", mode = "755" },
+  { source = "README.md", dest = "/usr/share/doc/maolan-vocal/README.md", mode = "644" },
+  { source = "LICENSE", dest = "/usr/share/doc/maolan-vocal/LICENSE", mode = "644" },
+  { source = "man/maolan-vocal.1", dest = "/usr/share/man/man1/maolan-vocal.1", mode = "644" },
+]
+
+[package.metadata.generate-rpm.requires]
+vulkan-loader = "*"
+
 [dependencies]
 anyhow = "1.0.104"
 burn = { version = "0.22.1", default-features = false, features = ["flex", "std", "wgpu"] }
