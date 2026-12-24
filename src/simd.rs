@@ -21,7 +21,8 @@ pub fn sum_of_squares(buf: &[f32]) -> f32 {
 #[simd]
 fn sum_kernel<S: Simd>(simd: S, buf: &[f32]) -> f32 {
     let mut acc = S::f32s::splat(simd, 0.0);
-    let mut chunks = buf.chunks_exact(S::f32s::LEN);
+    let lane_count = S::f32s::LEN;
+    let mut chunks = buf.chunks_exact(lane_count);
     for chunk in chunks.by_ref() {
         acc += S::f32s::from_slice(simd, chunk);
     }
@@ -35,7 +36,8 @@ fn sum_kernel<S: Simd>(simd: S, buf: &[f32]) -> f32 {
 #[simd]
 fn sum_of_squares_kernel<S: Simd>(simd: S, buf: &[f32]) -> f32 {
     let mut acc = S::f32s::splat(simd, 0.0);
-    let mut chunks = buf.chunks_exact(S::f32s::LEN);
+    let lane_count = S::f32s::LEN;
+    let mut chunks = buf.chunks_exact(lane_count);
     for chunk in chunks.by_ref() {
         let values = S::f32s::from_slice(simd, chunk);
         acc += values * values;
