@@ -1,16 +1,10 @@
 use anyhow::{Context, Result, bail, ensure};
 use std::io;
 use std::path::Path;
-use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{CODEC_TYPE_NULL, DecoderOptions};
-use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::FormatOptions;
-use symphonia::core::io::MediaSourceStream;
-use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
 
 use oxideav_core::{
-    CodecId, CodecParameters, MediaType, Packet, RuntimeContext, SampleFormat, StreamInfo, TimeBase,
+    AudioFrame, CodecId, CodecParameters, Decoder, Frame, MediaType, Packet, RuntimeContext,
+    SampleFormat, StreamInfo, TimeBase,
 };
 
 pub fn read_wav_interleaved(path: &Path) -> Result<(Vec<f32>, usize, u32)> {
@@ -58,87 +52,53 @@ pub fn write_wav_interleaved(path: &Path, x: &[f32], channels: usize, sr: u32) -
 }
 
 fn decode_wav_f32(path: &Path) -> io::Result<(Vec<f32>, usize, u32)> {
+    let mut ctx = RuntimeContext::new();
+    oxideav_basic::register(&mut ctx);
     let file = std::fs::File::open(path)
         .map_err(|e| io::Error::other(format!("failed to open '{}': {e}", path.display())))?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
-
-    let mut hint = Hint::new();
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        hint.with_extension(ext);
-    }
-
-    let format_opts = FormatOptions::default();
-    let metadata_opts = MetadataOptions::default();
-    let decoder_opts = DecoderOptions::default();
-
-    let probed = symphonia::default::get_probe()
-        .format(&hint, mss, &format_opts, &metadata_opts)
-        .map_err(|e| {
-            io::Error::other(format!(
-                "Symphonia failed to probe format for '{}': {e}",
-                path.display()
-            ))
-        })?;
-    let mut format = probed.format;
-
-    let track = format
-        .tracks()
+    let mut input: Box<dyn oxideav_core::ReadSeek> = Box::new(file);
+    let extension = path.extension().and_then(|extension| extension.to_str());
+    let container = ctx
+        .containers
+        .probe_input(&mut *input, extension)
+        .map_err(oxideav_err_to_io)?;
+    let mut demuxer = ctx
+        .containers
+        .open_demuxer(&container, input, &ctx.codecs)
+        .map_err(oxideav_err_to_io)?;
+    let stream = demuxer
+        .streams()
         .iter()
-        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
-        .or_else(|| format.tracks().first())
+        .find(|stream| stream.params.media_type == MediaType::Audio)
+        .cloned()
         .ok_or_else(|| {
             io::Error::other(format!("No usable audio track in '{}'", path.display()))
         })?;
-
-    let channels = track.codec_params.channels.map(|c| c.count()).unwrap_or(1);
-    let sample_rate = track.codec_params.sample_rate.unwrap_or(48_000);
-    let track_id = track.id;
-
-    let mut decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &decoder_opts)
-        .map_err(|e| {
-            io::Error::other(format!(
-                "Symphonia failed to create decoder for '{}': {e}",
-                path.display()
-            ))
-        })?;
-
-    let mut sample_buf = None;
+    let channels = stream.params.channels.unwrap_or(1).max(1) as usize;
+    let sample_rate = stream.params.sample_rate.unwrap_or(48_000);
+    let stream_index = stream.index;
+    demuxer.set_active_streams(&[stream_index]);
+    let mut decoder = ctx
+        .codecs
+        .first_decoder(&stream.params)
+        .map_err(oxideav_err_to_io)?;
     let mut samples = Vec::new();
 
     loop {
-        let packet = match format.next_packet() {
-            Ok(packet) => packet,
-            Err(SymphoniaError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
-                break;
+        match demuxer.next_packet() {
+            Ok(packet) => {
+                if packet.stream_index != stream_index {
+                    continue;
+                }
+                decoder.send_packet(&packet).map_err(oxideav_err_to_io)?;
+                drain_decoder_frames(&mut *decoder, &stream.params, &mut samples)?;
             }
-            Err(e) => {
-                return Err(io::Error::other(format!(
-                    "Symphonia read error for '{}': {e}",
-                    path.display()
-                )));
-            }
-        };
-
-        if packet.track_id() != track_id {
-            continue;
+            Err(oxideav_core::Error::Eof) => break,
+            Err(error) => return Err(oxideav_err_to_io(error)),
         }
-
-        let decoded = decoder.decode(&packet).map_err(|e| {
-            io::Error::other(format!(
-                "Symphonia decode error for '{}': {e}",
-                path.display()
-            ))
-        })?;
-
-        if sample_buf.is_none() {
-            let spec = *decoded.spec();
-            sample_buf = Some(SampleBuffer::<f32>::new(decoded.capacity() as u64, spec));
-        }
-        let buf = sample_buf.as_mut().unwrap();
-        buf.copy_interleaved_ref(decoded);
-        samples.extend_from_slice(buf.samples());
     }
+    decoder.flush().map_err(oxideav_err_to_io)?;
+    drain_decoder_frames(&mut *decoder, &stream.params, &mut samples)?;
 
     if samples.is_empty() {
         return Err(io::Error::other(format!(
@@ -148,6 +108,110 @@ fn decode_wav_f32(path: &Path) -> io::Result<(Vec<f32>, usize, u32)> {
     }
 
     Ok((samples, channels, sample_rate))
+}
+
+fn drain_decoder_frames(
+    decoder: &mut dyn Decoder,
+    stream_params: &CodecParameters,
+    out: &mut Vec<f32>,
+) -> io::Result<()> {
+    loop {
+        let output = decoder.output_params();
+        let params = output.as_ref().unwrap_or(stream_params);
+        let format = params.sample_format.unwrap_or(SampleFormat::S16);
+        let channels = params.channels.unwrap_or(1).max(1) as usize;
+        match decoder.receive_frame() {
+            Ok(Frame::Audio(frame)) => {
+                out.extend_from_slice(&unpack_audio_frame(&frame, format, channels)?);
+            }
+            Ok(_) => {}
+            Err(oxideav_core::Error::NeedMore | oxideav_core::Error::Eof) => return Ok(()),
+            Err(error) => return Err(oxideav_err_to_io(error)),
+        }
+    }
+}
+
+fn unpack_audio_frame(
+    frame: &AudioFrame,
+    format: SampleFormat,
+    channels: usize,
+) -> io::Result<Vec<f32>> {
+    let bytes_per_sample = format.bytes_per_sample();
+    if channels == 0 || frame.samples == 0 {
+        return Ok(Vec::new());
+    }
+    let total = frame
+        .samples
+        .checked_mul(channels as u32)
+        .ok_or_else(|| io::Error::other("OxideAV frame sample count overflow"))?
+        as usize;
+    let mut out = Vec::with_capacity(total);
+
+    let planar = frame.data.len() >= channels && frame.data.len() > 1;
+    if planar {
+        for index in 0..frame.samples as usize {
+            for plane in frame.data.iter().take(channels) {
+                let start = index * bytes_per_sample;
+                let end = start + bytes_per_sample;
+                if end > plane.len() {
+                    return Err(io::Error::other("OxideAV frame plane is truncated"));
+                }
+                out.push(sample_bytes_to_f32(&plane[start..end], format)?);
+            }
+        }
+    } else {
+        let plane = frame
+            .data
+            .first()
+            .ok_or_else(|| io::Error::other("OxideAV packed frame has no plane"))?;
+        if plane.len() < total * bytes_per_sample {
+            return Err(io::Error::other(format!(
+                "OxideAV frame plane is truncated: {} bytes for {total} samples",
+                plane.len()
+            )));
+        }
+        for bytes in plane[..total * bytes_per_sample].chunks_exact(bytes_per_sample) {
+            out.push(sample_bytes_to_f32(bytes, format)?);
+        }
+    }
+
+    Ok(out)
+}
+
+fn sample_bytes_to_f32(bytes: &[u8], format: SampleFormat) -> io::Result<f32> {
+    let sample = match format {
+        SampleFormat::U8 | SampleFormat::U8P => (bytes[0] as f32 - 128.0) / 128.0,
+        SampleFormat::S8 => bytes[0] as i8 as f32 / i8::MAX as f32,
+        SampleFormat::S16 | SampleFormat::S16P => {
+            f32::from(i16::from_le_bytes([bytes[0], bytes[1]])) / f32::from(i16::MAX)
+        }
+        SampleFormat::S24 => {
+            let value = i32::from_le_bytes([
+                bytes[0],
+                bytes[1],
+                bytes[2],
+                if bytes[2] & 0x80 != 0 { 0xff } else { 0 },
+            ]);
+            value as f32 / 8_388_607.0
+        }
+        SampleFormat::S32 | SampleFormat::S32P => {
+            i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as f32 / i32::MAX as f32
+        }
+        SampleFormat::F32 | SampleFormat::F32P => {
+            f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+        }
+        SampleFormat::F64 | SampleFormat::F64P => f64::from_le_bytes(
+            bytes[..8]
+                .try_into()
+                .map_err(|_| io::Error::other("OxideAV frame contains a truncated F64 sample"))?,
+        ) as f32,
+        _ => {
+            return Err(io::Error::other(format!(
+                "Unsupported OxideAV sample format {format:?}"
+            )));
+        }
+    };
+    Ok(sample)
 }
 
 fn pack_interleaved_samples_s16(samples: &[f32]) -> Vec<u8> {
@@ -194,4 +258,31 @@ fn audio_stream_info(
 
 fn oxideav_err_to_io(e: oxideav_core::Error) -> io::Error {
     io::Error::other(format!("OxideAV error: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wav_round_trip_uses_oxideav_for_stereo_audio() {
+        let path = std::env::temp_dir().join(format!(
+            "maolan_vocal_oxideav_round_trip_{}.wav",
+            std::process::id()
+        ));
+        let samples = [0.0, 0.25, -0.25, 0.75, -0.75, 1.0];
+        let result = (|| {
+            write_wav_interleaved(&path, &samples, 2, 44_100)?;
+            read_wav_interleaved(&path)
+        })();
+        std::fs::remove_file(&path).expect("remove test wav");
+        let (decoded, channels, sample_rate) = result.expect("round-trip WAV audio");
+
+        assert_eq!(channels, 2);
+        assert_eq!(sample_rate, 44_100);
+        assert_eq!(decoded.len(), samples.len());
+        for (actual, expected) in decoded.iter().zip(samples) {
+            assert!((actual - expected).abs() <= 1.0 / i16::MAX as f32);
+        }
+    }
 }
